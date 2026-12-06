@@ -83,7 +83,21 @@ Stage 2 runs the harness on the 56 hidden tasks. That score, together with cost,
 
 ## How a graded run works
 
-The harness runs in its own container: 2 CPUs, 4 GB RAM, read-only code. It must listen on `0.0.0.0:$PORT` within 120 seconds. It talks to the task container only through the competition protocol: `exec`, `read_file`, `write_file`, and `http` for the task's local tools. It calls only the declared model. It must write the deliverable to the exact path in the prompt and send `done` before the time limit.
+Docker starts two boxes. The model is in neither box. It is reached over the API from box 1.
+
+**Box 1 is the program.** This is `serve.py` and `harness.py`. It calls the model, receives the next action, and asks box 2 to carry that action out. It has no drawings and no specs on its own disk. The organizers limit it to 2 CPUs, 4 GB RAM, and a read-only copy of the code. It must listen on `0.0.0.0:$PORT` within 120 seconds.
+
+**Box 2 is the engineering project.** This is one task: the drawings, specs, spreadsheets, and data, plus the shell that can run commands on those files. The tools live here. A read, a write, or a command happens in this box. The graders later look at the files left here.
+
+The loop is dynamic. A fixed script would always open the same files in the same order. Here the model looks at what came back and chooses the next tool. The harness can still steer the direction, for example plan, then write the deliverable, then check it. Each read or command inside those stages is chosen by the model.
+
+One turn:
+
+1. `harness.py` sends the task, and anything the model still needs, to the model API.
+2. The model replies with an action, such as read `/app/specs/soil.pdf`.
+3. Box 1 asks box 2 to do that. The only messages allowed are `exec`, `read_file`, `write_file`, and `http` for the task's local tools.
+4. Box 2 returns the file text or command output. Box 1 sends it back to the model.
+5. This repeats until the deliverable is saved in box 2 at the exact path in the prompt. The harness then sends `done` before the time limit.
 
 ## How we run checks
 
