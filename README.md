@@ -84,3 +84,41 @@ Stage 2 runs the harness on the 56 hidden tasks. That score, together with cost,
 ## How a graded run works
 
 The harness runs in its own container: 2 CPUs, 4 GB RAM, read-only code. It must listen on `0.0.0.0:$PORT` within 120 seconds. It talks to the task container only through the competition protocol: `exec`, `read_file`, `write_file`, and `http` for the task's local tools. It calls only the declared model. It must write the deliverable to the exact path in the prompt and send `done` before the time limit.
+
+## How we run checks
+
+This repo is the harness. Checks are run from the official kit, which stays in the sibling folder `../ple` (`/Users/venkatsrinivasaraghavan/ple`). The kit will not mark a harness ready to submit when the harness lives inside the kit clone. Every command below is run from that kit folder and points back at this repo.
+
+Three pieces have to be in place first.
+
+**Docker Desktop** starts the two containers the organizers require: one runs the harness, the other holds the task files. Open Docker Desktop and leave it running. Confirm the engine is up before a check:
+
+```bash
+docker info
+```
+
+**uv** runs the kit. Use the installed `uv` (0.13.13). Do not point these commands at this repo's `.venv`.
+
+**The kit** is the `google-research/ple` checkout at `../ple`. `kit check` builds the harness in a container, calls the model, and runs a smoke task. `eval/run.py` runs the 29 dev tasks and writes `artifacts/` into this repo.
+
+```bash
+cd /Users/venkatsrinivasaraghavan/ple
+
+# build, start, and smoke-test this harness
+uv run python -m kit check /Users/venkatsrinivasaraghavan/google-kaggle-competition-1
+
+# score the 29 dev tasks and write artifacts/ here
+uv run python eval/run.py /Users/venkatsrinivasaraghavan/google-kaggle-competition-1
+
+# confirm artifacts/ matches the harness that produced it
+uv run python -m kit artifacts /Users/venkatsrinivasaraghavan/google-kaggle-competition-1
+```
+
+The dev-set command also needs Harbor and a Hugging Face read token. Accept the dataset terms, then:
+
+```bash
+uv tool install harbor==0.20.0 --with websockets
+export HF_TOKEN=<your Hugging Face read token>
+```
+
+A `google-cloud/` model needs the kit's local proxy running as well, billed to a Google Cloud project. See `../ple/docs/models.md`. The proxy is started from the kit folder before `kit check`.
