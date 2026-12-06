@@ -91,6 +91,8 @@ Docker starts two boxes. The model is in neither box. It is reached over the API
 
 The loop is dynamic. A fixed script would always open the same files in the same order. Here the model looks at what came back and chooses the next tool. The harness can still steer the direction, for example plan, then write the deliverable, then check it. Each read or command inside those stages is chosen by the model.
 
+The project files are not pasted into the model up front. Before the model reads anything in full, the harness lists the project and searches names and text with regex. It then tells the model a short map, such as “the soil report looks like `/app/specs/soil.pdf`.” The model uses that map, chooses which file to read, and solves from the contents. The full file is sent only after that choice. A search tool stays available too, so the model can look for a file the first regex pass missed. The harness reads that file from box 2 and sends it back. Nothing is trained. Each run, the harness only tells the model which tools exist and which direction to work in.
+
 One turn:
 
 1. `harness.py` sends the task, and anything the model still needs, to the model API.
