@@ -1,18 +1,11 @@
-# Kaggle data & artifacts (keep out of git)
-data/raw/*
-data/processed/*
-models/*
-submissions/*
-!**/.gitkeep
-kaggle.json
-
-# Python
-__pycache__/
-*.py[cod]
+# The kit builds what git tracks, plus untracked files git does not ignore.
+# Keys for local runs stay out of this repo. They live in ../ple/local.env.
+*.env
 .venv/
 venv/
-.env
+__pycache__/
+*.py[cod]
 .ipynb_checkpoints/
-
-# OS
+runs/
 .DS_Store
+kaggle.json
