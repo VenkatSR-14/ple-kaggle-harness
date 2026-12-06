@@ -1,6 +1,7 @@
 # The kit builds what git tracks, plus untracked files git does not ignore.
 # Keys for local runs stay out of this repo. They live in ../ple/local.env.
 *.env
+.env
 .venv/
 venv/
 __pycache__/

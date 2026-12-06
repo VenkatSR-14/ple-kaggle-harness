@@ -59,7 +59,7 @@ harness.py          the model loop
 submission.yaml     one model, plus the install and start commands (not written yet)
 LICENSE             Apache-2.0
 requirements.txt    packages installed into the harness box
-prompts/            text the loop sends the model
+prompt.py           text the loop sends the model
 tools/              wrappers around read, write, exec, and http
 artifacts/          created later by eval/run.py, not by hand
 ```
