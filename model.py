@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import http.client
 import json
 import os
 import ssl
@@ -41,13 +42,19 @@ class ModelClient:
         allowed: tuple[str, ...] = (),
     ) -> tuple[str, int, int]:
         """Return the reply text, input tokens, and output tokens."""
-        if self.gateway:
+        if self._uses_studio():
             return await asyncio.to_thread(
-                self._gateway, system, user, image, allowed
+                self._studio, system, user, image, allowed
             )
         return await asyncio.to_thread(
-            self._studio, system, user, image, allowed
+            self._gateway, system, user, image, allowed
         )
+
+    def _uses_studio(self) -> bool:
+        """AI Studio, including the kit's OpenAI-style URL for the same host."""
+        if not self.gateway:
+            return True
+        return "generativelanguage.googleapis.com" in self.gateway
 
     def _studio(
         self,
@@ -204,7 +211,13 @@ def _post(url: str, payload: dict, headers: dict[str, str]) -> dict:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
             last = f"model HTTP {exc.code}: {detail}"
             retry = exc.code in _RETRY_CODES and attempt < attempts
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.IncompleteRead,
+        ) as exc:
+            # RemoteDisconnected is a ConnectionError. A closed reply retries.
             last = f"model call failed: {exc}"
             retry = attempt < attempts
         if not retry:

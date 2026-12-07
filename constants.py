@@ -28,10 +28,10 @@ PAGE_DIR = "/tmp/pages"
 # Longest side of a page image sent to the model.
 IMAGE_MAX_PX = 4096
 # Local AI Studio model. A submitted entry uses the kit's model instead.
-LOCAL_MODEL = "gemma-4-31b-it"
+LOCAL_MODEL = "gemini-4-neon"
 MAX_OUTPUT_TOKENS = 8192
 # Used only when the kit did not set a task clock.
-LOCAL_MAX_TURNS = 30
+LOCAL_MAX_TURNS = 200
 # How much of a tool result is pasted into the next prompt.
 RESULT_CHARS = 8000
 # A busy or dropped model call is tried again. 400 and 401 and 403 stop.

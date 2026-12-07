@@ -47,7 +47,7 @@ Set that choice in `submission.yaml` as `model_api`. The evaluator supplies the 
 | `google-cloud/gemma-4-26b` | Gemma 4 26B A4B |
 | `google-cloud/llama-4-maverick` | Llama 4 Maverick 17B 128E |
 
-`gemma-4-31b-it` is not on this list. For the writeup, run the same harness on at least one other model from the list and compare dev-set scores. Those extra runs are experiments. The submitted `model_api` stays a single model.
+Local runs call `gemini-4-neon` on AI Studio. A submitted entry still names one `google-cloud/` model. For the writeup, run the same harness on at least one other model from the list and compare dev-set scores. Those extra runs are experiments. The submitted `model_api` stays a single model.
 
 ## What the repository must contain
 
