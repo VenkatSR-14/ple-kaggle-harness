@@ -20,6 +20,11 @@ import constants
 _ENV = Path(__file__).resolve().parent / ".env"
 _GEMINI = "https://generativelanguage.googleapis.com/v1beta/models"
 _RETRY_CODES = {408, 429, 500, 502, 503, 504}
+_EMPTY_REPLIES = {
+    "the model returned an empty reply",
+    "the model returned no reply",
+    "the gateway returned no reply",
+}
 
 
 class ModelError(Exception):
@@ -85,14 +90,18 @@ class ModelClient:
             },
         }
         url = f"{_GEMINI}/{self.name}:generateContent"
-        body = _post(url, payload, {"x-goog-api-key": key})
-        reply = _gemini_text(body)
-        usage = body.get("usageMetadata") or {}
-        return (
-            reply,
-            int(usage.get("promptTokenCount") or 0),
-            int(usage.get("candidatesTokenCount") or 0),
-        )
+        headers = {"x-goog-api-key": key}
+
+        def fetch() -> tuple[str, int, int]:
+            body = _post(url, payload, headers)
+            usage = body.get("usageMetadata") or {}
+            return (
+                _gemini_text(body),
+                int(usage.get("promptTokenCount") or 0),
+                int(usage.get("candidatesTokenCount") or 0),
+            )
+
+        return _retry_empty(fetch)
 
     def _gateway(
         self,
@@ -123,17 +132,22 @@ class ModelClient:
             "max_tokens": constants.MAX_OUTPUT_TOKENS,
             "temperature": 0.2,
         }
-        body = _post(url, payload, {"Authorization": f"Bearer {key}"})
-        choices = body.get("choices") or []
-        if not choices:
-            raise ModelError("the gateway returned no reply")
-        message = choices[0].get("message") or {}
-        usage = body.get("usage") or {}
-        return (
-            str(message.get("content") or ""),
-            int(usage.get("prompt_tokens") or 0),
-            int(usage.get("completion_tokens") or 0),
-        )
+        headers = {"Authorization": f"Bearer {key}"}
+
+        def fetch() -> tuple[str, int, int]:
+            body = _post(url, payload, headers)
+            choices = body.get("choices") or []
+            if not choices:
+                raise ModelError("the gateway returned no reply")
+            message = choices[0].get("message") or {}
+            usage = body.get("usage") or {}
+            return (
+                str(message.get("content") or ""),
+                int(usage.get("prompt_tokens") or 0),
+                int(usage.get("completion_tokens") or 0),
+            )
+
+        return _retry_empty(fetch)
 
 
 def load_env() -> None:
@@ -173,6 +187,30 @@ def _schema(allowed: tuple[str, ...]) -> dict:
         "properties": properties,
         "required": required,
     }
+
+
+def _retry_empty(fetch) -> tuple[str, int, int]:
+    """Call until the reply has text. An empty body is tried again."""
+    wait = constants.MODEL_RETRY_WAIT_SEC
+    attempts = constants.MODEL_RETRY_ATTEMPTS
+    last = "the model returned an empty reply"
+    for attempt in range(1, attempts + 1):
+        try:
+            text, incoming, outgoing = fetch()
+        except ModelError as exc:
+            last = str(exc)
+            if last not in _EMPTY_REPLIES or attempt >= attempts:
+                raise
+        else:
+            if str(text).strip():
+                return text, incoming, outgoing
+            last = "the model returned an empty reply"
+            if attempt >= attempts:
+                break
+        print(f"model retry {attempt} in {wait}s", flush=True)
+        time.sleep(wait)
+        wait = min(wait * 2, constants.MODEL_RETRY_WAIT_MAX_SEC)
+    raise ModelError(last)
 
 
 def _gemini_text(body: dict) -> str:

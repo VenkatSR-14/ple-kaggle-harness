@@ -34,7 +34,10 @@ MAX_OUTPUT_TOKENS = 8192
 LOCAL_MAX_TURNS = 200
 # How much of a tool result is pasted into the next prompt.
 RESULT_CHARS = 8000
-# A busy or dropped model call is tried again. 400 and 401 and 403 stop.
+# Every stored note is pasted before the answer. Past this, each note is cut.
+DOSSIER_CHARS = 100_000
+# A busy call, a dropped call, or an empty reply is tried again.
+# 400 and 401 and 403 stop.
 MODEL_RETRY_ATTEMPTS = 6
 MODEL_RETRY_WAIT_SEC = 5
 MODEL_RETRY_WAIT_MAX_SEC = 30

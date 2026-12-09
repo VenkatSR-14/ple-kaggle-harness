@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import json
 
-ACTIONS = ("PRIOR", "COMMAND", "READ", "FACT", "OPEN", "ANSWER", "FINISH")
+ACTIONS = (
+    "PRIOR",
+    "COMMAND",
+    "CAT",
+    "READ",
+    "FACT",
+    "OPEN",
+    "ANSWER",
+    "FINISH",
+)
 
 
 class Action:

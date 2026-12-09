@@ -6,6 +6,7 @@ from pathlib import Path
 
 import actions
 import constants
+import place
 import prompt
 import taskbridge as tb
 from actions import Action
@@ -43,6 +44,11 @@ class Harness:
         self.session = session
         self.guard = Guard(session)
         self.scratch = Scratch(session, self.guard, scratch_path)
+        self.read_paths: set[str] = set()
+        self.opened_keys: set[str] = set()
+        self.repeats = 0
+        self.writing = False
+        self.answer_at = ""
 
     async def run_command(
         self,
@@ -172,6 +178,9 @@ class Harness:
                     self.guard.prior_done,
                     self.guard.answer_written,
                     state.last,
+                    self.repeats,
+                    self.writing,
+                    self.answer_at,
                 ),
             )
             try:
@@ -182,6 +191,8 @@ class Harness:
                         self.guard.prior_done,
                         self.guard.answer_written,
                         state.last,
+                        self.repeats,
+                        self.writing,
                     ),
                 )
             except ModelError as exc:
@@ -202,6 +213,62 @@ class Harness:
             return False
         return turns >= constants.LOCAL_MAX_TURNS
 
+    def _known_file(self, command: str) -> str:
+        """A path already on the pad, when this command names it."""
+        for path in self.read_paths:
+            name = Path(path).name
+            if path in command or (name and name in command):
+                return path
+        return ""
+
+    def _dossier(self) -> str:
+        """Every stored note. The model does not open these one by one."""
+        blocks = []
+        if self.scratch.pad.prior:
+            blocks.append(f"prior\n{self.scratch.pad.prior}")
+        for key, node in self.scratch.pad.nodes.items():
+            links = ", ".join(node.links)
+            blocks.append(f"{key}\n{node.note}\nlinks: {links}")
+        return place.fit_notes(blocks)
+
+    def _start_write(self, state: "_Turn", why: str) -> None:
+        """Load the notes and name the file. The next turn writes the body."""
+        self.writing = True
+        self.answer_at = place.answer_path(
+            self.session.instruction,
+            self.session.workdir,
+            "",
+        )
+        state.opened = self._dossier()
+        state.guide = ""
+        state.image = None
+        state.last = ""
+        folder = place.answer_folder(self.session.instruction, self.session.workdir)
+        where = self.answer_at or folder
+        state.result = f"{why} The file will be written to {where}."
+
+    async def _cat(self, paths: list[str], state: "_Turn") -> bool:
+        """Put whole files on the turn. False when each path was already read."""
+        fresh = [path for path in paths if path and path not in self.read_paths]
+        if not fresh:
+            shown = paths[0] if paths else "that file"
+            self._start_write(state, f"{shown} is already on the pad.")
+            return False
+        chunks = []
+        for path in fresh:
+            self.read_paths.add(path)
+            document = await self.read_source(path)
+            text = document.plain_text()
+            if text:
+                chunks.append(f"{path}\n{text}")
+            else:
+                chunks.append(
+                    f"Stored {path}. Open its drawing key to see the image."
+                )
+        state.result = "\n\n".join(chunks)
+        state.guide = prompt.guide_for(prompt.kind_for(fresh[0]))
+        return True
+
     async def _apply(self, action: Action, state: "_Turn") -> str | None:
         """Run the action. Return the closing note when the task ends."""
         try:
@@ -216,42 +283,92 @@ class Harness:
             state.result = "Stored prior."
         elif name == "COMMAND":
             command = action.body.strip()
-            result = await self.run_command(command)
-            output = result.get("output") or ""
-            state.result = output or f"exit {result.get('exit_code')}"
-            if command.startswith("ls"):
-                state.guide = prompt.guide_for("listing")
+            known = self._known_file(command)
+            if known and not command.startswith("ls"):
+                self._start_write(state, f"{known} is already on the pad.")
+                return None
+            paths = _cat_paths(command)
+            if paths is not None:
+                if not await self._cat(paths, state):
+                    return None
             else:
-                state.guide = ""
-        elif name == "READ":
+                result = await self.run_command(command)
+                output = result.get("output") or ""
+                state.result = output or f"exit {result.get('exit_code')}"
+                if command.startswith("ls"):
+                    state.guide = prompt.guide_for("listing")
+                else:
+                    state.guide = ""
+        elif name in ("CAT", "READ"):
             path = action.body.strip()
-            document = await self.read_source(path)
-            state.guide = prompt.guide_for(prompt.kind_for(path))
-            text = document.plain_text()
-            if text:
-                state.result = text
-            else:
-                state.result = (
-                    f"Stored {path}. Open its drawing key to see the image."
-                )
+            if path.startswith("cat "):
+                path = path[4:].strip()
+            if not await self._cat([path], state):
+                return None
         elif name == "FACT":
             key, note, links = action.fact()
             self.scratch.add_fact(key, note, links)
             state.result = f"Stored {key}."
             state.guide = ""
         elif name == "OPEN":
-            record = self.scratch.open_key(action.body.strip())
+            key = action.body.strip()
+            if key in self.opened_keys:
+                self.repeats += 1
+                state.result = (
+                    f"{key} is already open. "
+                    "Cat a file you have not read, or write the answer."
+                )
+                state.guide = ""
+                state.last = ""
+                return None
+            try:
+                record = self.scratch.open_key(key)
+            except GuardError:
+                state.result = "That key is not on the pad."
+                state.guide = ""
+                state.last = ""
+                return None
+            image_path = record.get("image_path")
+            if not image_path:
+                state.result = (
+                    f"{key} is stored. It will be in the prompt "
+                    "when the answer is written."
+                )
+                state.guide = ""
+                state.last = ""
+                return None
+            self.opened_keys.add(key)
             links = ", ".join(record["links"])
             state.opened = f"{record['key']}\n{record['note']}\nlinks: {links}"
             state.result = f"Opened {record['key']}."
-            image_path = record.get("image_path")
-            state.image = Path(image_path).read_bytes() if image_path else None
-            state.guide = prompt.guide_for("drawing") if state.image else ""
+            state.image = Path(image_path).read_bytes()
+            state.guide = prompt.guide_for("drawing")
         elif name == "ANSWER":
-            path, text = action.answer()
+            if not self.writing:
+                self._start_write(state, "The notes are loaded.")
+                return None
+            _given, text = action.answer()
+            path = place.answer_path(
+                self.session.instruction,
+                self.session.workdir,
+                _given,
+            )
+            if not path:
+                folder = place.answer_folder(
+                    self.session.instruction,
+                    self.session.workdir,
+                )
+                state.result = f"Name the file. It will be written under {folder}."
+                state.last = ""
+                return None
+            if not text.strip():
+                state.result = "The answer was empty. Send the entire file."
+                state.last = ""
+                return None
             if self.guard.phase is not Phase.SCRATCH:
                 self.scratch.write_scratch()
             await self.scratch.write_answer(path, text)
+            self.answer_at = path
             state.result = f"Wrote {path}."
             state.image = None
         elif name == "FINISH":
@@ -282,6 +399,19 @@ def _clip(text: str) -> str:
     if len(text) <= constants.RESULT_CHARS:
         return text
     return text[: constants.RESULT_CHARS] + "\n[result cut here]"
+
+
+def _cat_paths(command: str) -> list[str] | None:
+    """Paths from a plain cat command. Flags and shell syntax are not cat."""
+    text = command.strip()
+    if text != "cat" and not text.startswith("cat "):
+        return None
+    if any(ch in text for ch in ";|&$`><"):
+        return None
+    parts = text.split()[1:]
+    if not parts or any(part.startswith("-") for part in parts):
+        return None
+    return parts
 
 
 async def solve(session: tb.Session) -> str:

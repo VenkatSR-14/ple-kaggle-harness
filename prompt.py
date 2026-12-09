@@ -28,7 +28,10 @@ PRIOR
 <what you know, as plain text>
 
 COMMAND
-<one shell command, such as ls>
+<one shell command, such as ls or a python3 calculation>
+
+CAT
+<one file path>
 
 READ
 <one file path>
@@ -42,15 +45,19 @@ OPEN
 <one key from the list>
 
 ANSWER
-path: <path the task asked for>
+path: <the path this turn names>
 <the entire file>
 
 FINISH
 <one sentence, such as: Wrote /app/memo.md>
 
-Use COMMAND to list a folder or to check a figure. Use READ for one
-file. Do not use COMMAND to print a large file. Use OPEN only for a
-key that is listed. Write FINISH only on the turn that asks for it.
+Use CAT with one path to read that whole file. The result is the
+entire file, not the first lines. Do not use COMMAND to run head,
+tail, or cat. Use COMMAND to list a folder or to check a figure.
+Use OPEN only to see a drawing. The harness places every stored
+note in the prompt before the answer, and it chooses the file path.
+You write the file contents. Write FINISH only on the turn that
+asks for it.
 """
 
 _TURN = """\
@@ -85,9 +92,19 @@ One fact. Do not write a second action.""",
 This turn is FINISH only. Reply with one JSON object.
 {"action":"FINISH","body":"<one sentence naming the file you wrote>"}""",
     "NEXT": """\
-Reply with one JSON object. action is COMMAND, READ, OPEN, or ANSWER.
+Reply with one JSON object. action is COMMAND, CAT, READ, OPEN, or ANSWER.
 body is the command, the file path, the key, or the whole file.
+CAT body is one path and returns that entire file.
 When action is ANSWER, set path to the file path. Do not write a plan.""",
+    "HOLD": """\
+Reply with one JSON object. action is COMMAND, CAT, READ, or ANSWER.
+Do not OPEN a key again. CAT a file you have not read, run one
+command, or write the answer. When action is ANSWER, set path.""",
+    "SETTLE": """\
+Reply with one JSON object. action is COMMAND or ANSWER.
+The files you need are already on the pad. Do not read them again.
+Run one command if a figure still needs checking, or write the answer.
+When action is ANSWER, set path to the file path.""",
 }
 
 _GUIDES = {
@@ -289,8 +306,8 @@ reply. Link the folder to that file key.
 Skip caches, hidden tool files, and a second copy of the same
 document.
 
-Reply with FACT, one fact at a time. On a later turn, READ the file
-you need next.
+Reply with FACT, one fact at a time. On a later turn, CAT the file
+you need next. That returns the whole file.
 """,
 }
 
@@ -340,25 +357,64 @@ def guide_for(kind: str) -> str:
     return _GUIDES.get(kind, _GUIDES["document"]).strip()
 
 
-def allowed(prior_done: bool, answer_written: bool, last: str) -> tuple[str, ...]:
+def solve_turn(path: str) -> str:
+    """The answer turn. The path is already chosen."""
+    where = path or "<file name>"
+    lines = [
+        "This turn is ANSWER only. Every stored note is in Opened, above.",
+        "The harness writes the file. You write the contents.",
+        '{"action":"ANSWER","path":"' + where + '","body":"<the entire file>"}',
+        "Do not read the source files again.",
+    ]
+    return "\n".join(lines)
+
+
+def allowed(
+    prior_done: bool,
+    answer_written: bool,
+    last: str,
+    repeats: int = 0,
+    writing: bool = False,
+) -> tuple[str, ...]:
     """The actions this turn may return."""
     if not prior_done:
         return ("PRIOR",)
     if answer_written:
         return ("FINISH",)
-    if last in ("COMMAND", "READ", "OPEN"):
+    if writing:
+        return ("ANSWER",)
+    if last in ("COMMAND", "CAT", "READ", "OPEN"):
         return ("FACT",)
-    return ("COMMAND", "READ", "OPEN", "ANSWER")
+    names = ["COMMAND", "CAT", "READ", "OPEN", "ANSWER"]
+    if repeats >= 1:
+        names.remove("OPEN")
+    if repeats >= 2:
+        names.remove("READ")
+        names.remove("CAT")
+    return tuple(names)
 
 
-def required(prior_done: bool, answer_written: bool, last: str) -> str:
+def required(
+    prior_done: bool,
+    answer_written: bool,
+    last: str,
+    repeats: int = 0,
+    writing: bool = False,
+    answer_at: str = "",
+) -> str:
     """The one action this turn asks for."""
     if not prior_done:
         return _ONLY["PRIOR"]
     if answer_written:
         return _ONLY["FINISH"]
-    if last in ("COMMAND", "READ", "OPEN"):
+    if writing:
+        return solve_turn(answer_at)
+    if last in ("COMMAND", "CAT", "READ", "OPEN"):
         return _ONLY["FACT"]
+    if repeats >= 2:
+        return _ONLY["SETTLE"]
+    if repeats >= 1:
+        return _ONLY["HOLD"]
     return _ONLY["NEXT"]
 
 
