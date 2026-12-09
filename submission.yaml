@@ -1,8 +1,8 @@
-# Local kit run. gemini/ calls AI Studio and is not a contest submission.
-# A submitted entry names one google-cloud/ model instead.
+# Contest entry. The evaluator supplies MODEL_BASE_URL and MODEL_API_KEY.
+# For local AI Studio kit runs, temporarily use: gemini/gemini-4-neon
 
 name: harness
-model_api: gemini/gemini-4-neon
+model_api: google-cloud/gemini-4-neon
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python

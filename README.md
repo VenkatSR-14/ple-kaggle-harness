@@ -47,7 +47,7 @@ Set that choice in `submission.yaml` as `model_api`. The evaluator supplies the 
 | `google-cloud/gemma-4-26b` | Gemma 4 26B A4B |
 | `google-cloud/llama-4-maverick` | Llama 4 Maverick 17B 128E |
 
-Local runs call `gemini-4-neon` on AI Studio. A submitted entry still names one `google-cloud/` model. For the writeup, run the same harness on at least one other model from the list and compare dev-set scores. Those extra runs are experiments. The submitted `model_api` stays a single model.
+`submission.yaml` names `google-cloud/gemini-4-neon` for the contest entry. For a local AI Studio kit run, switch that line to `gemini/gemini-4-neon` and put `GEMINI_API_KEY` in `../ple/local.env`. For the writeup, run the same harness on at least one other model from the list and compare dev-set scores. Those extra runs are experiments. The submitted `model_api` stays a single model.
 
 ## What the repository must contain
 
@@ -56,7 +56,7 @@ The kit looks for `serve.py` at the repository root, because `{src}` in `submiss
 ```
 serve.py            waits for the kit's connection
 harness.py          the model loop
-submission.yaml     one model, plus the install and start commands (not written yet)
+submission.yaml     one google-cloud model, plus the install and start commands
 LICENSE             Apache-2.0
 requirements.txt    packages installed into the harness box
 prompt.py           text the loop sends the model
