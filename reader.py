@@ -60,6 +60,10 @@ class Reader:
             return Document(path, self._pdf(data))
         if suffix in IMAGE_SUFFIXES:
             return Document(path, [self._image(data)])
+        if suffix == ".docx":
+            return Document(path, [Page(1, "text", _docx_text(data))])
+        if suffix in {".xlsx", ".xlsm"}:
+            return Document(path, [Page(1, "text", _xlsx_text(data))])
         return Document(path, [self._text(data)])
 
     def _pdf(self, data: bytes) -> list[Page]:
@@ -87,7 +91,7 @@ class Reader:
             role = "drawing"
         image_png = None
         width = height = 0
-        if role != "text":
+        if not text:
             image_png, width, height = self._render(page)
         return Page(number, role, text, image_png, width, height)
 
@@ -157,6 +161,84 @@ def image_file(key: str) -> str:
     """Where a rendered page is stored in box 1."""
     safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in key)
     return os.path.join(constants.PAGE_DIR, safe + ".png")
+
+
+def _docx_text(data: bytes) -> str:
+    """Paragraph text from a Word file. The drawing bytes are left out."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    mark = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return ""
+    with archive:
+        try:
+            raw = archive.read("word/document.xml")
+        except KeyError:
+            return ""
+    root = ET.fromstring(raw)
+    lines = []
+    for paragraph in root.iter(mark + "p"):
+        line = "".join(node.text or "" for node in paragraph.iter(mark + "t"))
+        line = line.strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _xlsx_text(data: bytes) -> str:
+    """Sheet rows from a workbook. Shared strings and inline text are both read."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    mark = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return ""
+    with archive:
+        shared: list[str] = []
+        if "xl/sharedStrings.xml" in archive.namelist():
+            root = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+            for item in root.findall(mark + "si"):
+                shared.append("".join(node.text or "" for node in item.iter(mark + "t")))
+        names = sorted(
+            name
+            for name in archive.namelist()
+            if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+        )
+        blocks = []
+        for name in names:
+            root = ET.fromstring(archive.read(name))
+            rows = []
+            for row in root.iter(mark + "row"):
+                cells = []
+                for cell in row.findall(mark + "c"):
+                    value = _cell_text(cell, mark, shared)
+                    if value:
+                        cells.append(value)
+                if cells:
+                    rows.append("\t".join(cells))
+            if rows:
+                blocks.append(name.rsplit("/", 1)[-1] + "\n" + "\n".join(rows))
+    return "\n\n".join(blocks)
+
+
+def _cell_text(cell, mark: str, shared: list[str]) -> str:
+    kind = cell.attrib.get("t") or ""
+    if kind == "inlineStr":
+        return "".join(node.text or "" for node in cell.iter(mark + "t")).strip()
+    value = cell.find(mark + "v")
+    if value is None or not value.text:
+        return ""
+    text = value.text.strip()
+    if kind == "s" and text.isdigit():
+        index = int(text)
+        if 0 <= index < len(shared):
+            return shared[index].strip()
+    return text
 
 
 def _png(image: Image.Image) -> bytes:

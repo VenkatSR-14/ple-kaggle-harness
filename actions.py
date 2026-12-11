@@ -10,6 +10,9 @@ ACTIONS = (
     "CAT",
     "READ",
     "FACT",
+    "EDIT",
+    "MAP",
+    "TREE",
     "OPEN",
     "ANSWER",
     "FINISH",
@@ -19,9 +22,17 @@ ACTIONS = (
 class Action:
     """The action name and the text under it."""
 
-    def __init__(self, name: str, body: str) -> None:
+    def __init__(
+        self,
+        name: str,
+        body: str,
+        adds: list[tuple[str, str, list[str]]] | None = None,
+        edits: list[tuple[str, str, list[str]]] | None = None,
+    ) -> None:
         self.name = name
         self.body = body
+        self.adds = list(adds or [])
+        self.edits = list(edits or [])
 
     def fact(self) -> tuple[str, str, list[str]]:
         """key, note, and links from a FACT body."""
@@ -69,6 +80,19 @@ def parse_reply(text: str) -> Action:
     return Action(name, body)
 
 
+def parse_answer(text: str) -> Action:
+    """The answer turn. The reply is the file, unless it came back as JSON."""
+    cleaned = _strip_fence(text.strip())
+    if cleaned.startswith("{"):
+        parsed = _from_json(cleaned)
+        if parsed is not None and parsed.name == "ANSWER":
+            return parsed
+    lines = cleaned.splitlines()
+    if lines and _action_name(lines[0]) == "ANSWER":
+        cleaned = "\n".join(lines[1:]).strip()
+    return Action("ANSWER", "path: \n" + cleaned)
+
+
 def _from_json(text: str) -> Action | None:
     start = text.find("{")
     if start < 0:
@@ -84,7 +108,14 @@ def _from_json(text: str) -> Action | None:
         return Action("", text)
     raw_body = data.get("body")
     body = "" if raw_body is None else str(raw_body).strip()
-    if name == "FACT":
+    if name == "MAP":
+        return Action(
+            name,
+            body,
+            _map_items(data.get("add")),
+            _map_items(data.get("edit")),
+        )
+    if name in ("FACT", "EDIT"):
         links = data.get("links") or []
         if isinstance(links, str):
             links = [links]
@@ -95,6 +126,27 @@ def _from_json(text: str) -> Action | None:
         path = str(data.get("path") or "").strip()
         body = f"path: {path}\n{body}"
     return Action(name, body)
+
+
+def _map_items(raw: object) -> list[tuple[str, str, list[str]]]:
+    """Keys, notes, and links from a MAP add or edit array."""
+    if not isinstance(raw, list):
+        return []
+    items = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        links = item.get("links") or []
+        if isinstance(links, str):
+            links = [links]
+        items.append(
+            (
+                str(item.get("key") or "").strip(),
+                str(item.get("body") or "").strip(),
+                [str(link).strip() for link in links if str(link).strip()],
+            )
+        )
+    return items
 
 
 def _action_name(line: str) -> str:

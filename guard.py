@@ -86,6 +86,12 @@ class Guard:
             )
         self.scratch_bytes += extra
 
+    def release(self, amount: int) -> None:
+        """Return bytes when an edit replaces a note with a shorter one."""
+        if amount < 0:
+            raise GuardError("a release cannot be negative")
+        self.scratch_bytes = max(0, self.scratch_bytes - amount)
+
     def mark_scratch(self) -> None:
         """The pad is on disk in box 1. The answer file may be written next."""
         self.phase = Phase.SCRATCH

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import constants
+import place
 import taskbridge as tb
 from guard import Guard, GuardError
 from pad import Pad
@@ -32,9 +33,21 @@ class Scratch:
         """Keep a problem fact on its key. Old text on that key stays."""
         self.pad.add_fact(key, note, links)
 
+    def edit_fact(self, key: str, note: str, links: list[str] | None = None) -> None:
+        """Replace one note with the task's fact. The graph is saved."""
+        self.pad.replace_fact(key, note, links)
+
+    def prompt_view(self) -> str:
+        """Mind map sent with the next file. Older notes collapse when it is long."""
+        return self.pad.prompt_view(constants.MAP_PROMPT_CHARS)
+
     def keys(self) -> list[str]:
         """The names the model sees. Opening a key is what recalls the note."""
         return self.pad.keys()
+
+    def mind_map(self) -> str:
+        """The pad as one tree. Built again after every stored fact."""
+        return self.pad.mind_map()
 
     def open_key(self, key: str) -> dict:
         """Recall one node: the note, the links, and the page image if it has one."""
@@ -88,9 +101,14 @@ class Scratch:
         self.guard.mark_scratch()
         return self.pad.path
 
-    async def write_answer(self, path: str, text: str) -> int:
-        """Write the answer file in box 2, only after the scratch pad exists."""
-        self.guard.allow_answer()
-        size = await self.session.write_file(path, text)
+    async def write_answer(self, path: str, text: str) -> bytes | str:
+        """Write one answer file in box 2, only after the scratch pad exists.
+
+        Returns what was written, in the format the file name calls for.
+        """
+        if not self.guard.answer_written:
+            self.guard.allow_answer()
+        payload = place.file_bytes(path, text)
+        await self.session.write_file(path, payload)
         self.guard.mark_answer()
-        return size
+        return payload

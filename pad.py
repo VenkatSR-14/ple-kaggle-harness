@@ -102,11 +102,112 @@ class Pad:
         self.guard.mark_noted()
         self.save()
 
+    def replace_fact(
+        self,
+        key: str,
+        note: str,
+        links: list[str] | None = None,
+    ) -> None:
+        """Replace one note. Empty links keep the edges already stored."""
+        self.guard.allow_fact()
+        name = key.strip()
+        node = self.nodes.get(name)
+        if node is None:
+            raise GuardError(f"{name} is not in the pad")
+        body = note.strip()
+        if not body:
+            raise GuardError("an edit needs the new note")
+        new_links = list(node.links if not links else links)
+        old_size = len((node.note + "".join(node.links)).encode("utf-8"))
+        new_size = len((body + "".join(new_links)).encode("utf-8"))
+        delta = new_size - old_size
+        if delta > 0:
+            self.guard.charge(delta)
+        elif delta < 0:
+            self.guard.release(-delta)
+        node.note = body
+        node.links = new_links
+        self.guard.mark_noted()
+        self.save()
+
+    def prompt_view(self, budget: int) -> str:
+        """The map for the next file. Past the budget, older notes collapse."""
+        if not self.nodes:
+            return "(none)"
+        blocks = []
+        for key, node in self.nodes.items():
+            links = ", ".join(node.links)
+            blocks.append((key, f"{key}\n{node.note}\nlinks: {links}"))
+        whole = "\n\n".join(block for _key, block in blocks)
+        if len(whole) <= budget:
+            return whole
+        kept: list[str] = []
+        used = 0
+        seen: set[str] = set()
+        for key, block in reversed(blocks):
+            if used + len(block) > budget:
+                break
+            kept.append(block)
+            seen.add(key)
+            used += len(block) + 2
+        older = []
+        for key, node in self.nodes.items():
+            if key in seen:
+                continue
+            line = node.note.split("\n", 1)[0].strip()
+            if len(line) > 80:
+                line = line[:80] + "..."
+            older.append(f"{key}: {line}" if line else key)
+        head = "Earlier keys\n" + "\n".join(older) if older else ""
+        body = "\n\n".join(reversed(kept))
+        return "\n\n".join(part for part in (head, body) if part)
+
     def keys(self) -> list[str]:
         """Names only. The notes stay in the pad until a key is opened."""
         names = [constants.PRIOR_KEY] if self.prior else []
         names.extend(self.nodes)
         return names
+
+    def mind_map(self) -> str:
+        """Each key once, under the first key that links to it."""
+        if not self.prior and not self.nodes:
+            return "(none)"
+        pointed = set()
+        for node in self.nodes.values():
+            for link in node.links:
+                if link in self.nodes:
+                    pointed.add(link)
+        roots = [key for key in self.nodes if key not in pointed]
+        lines: list[str] = []
+        seen: set[str] = set()
+
+        def emit(key: str, depth: int) -> None:
+            if key not in self.nodes or key in seen:
+                return
+            seen.add(key)
+            node = self.nodes[key]
+            cross = [
+                link for link in node.links if link in seen and link in self.nodes
+            ]
+            fresh = [
+                link
+                for link in node.links
+                if link in self.nodes and link not in seen
+            ]
+            suffix = f" -> {', '.join(cross)}" if cross else ""
+            lines.append(f"{'  ' * depth}{key}{suffix}")
+            for link in fresh:
+                emit(link, depth + 1)
+
+        depth = 0
+        if self.prior:
+            lines.append("prior")
+            depth = 1
+        for key in roots:
+            emit(key, depth)
+        for key in self.nodes:
+            emit(key, depth)
+        return "\n".join(lines)
 
     def open(self, key: str) -> dict:
         """Recall one node: the full note and the keys it links to."""

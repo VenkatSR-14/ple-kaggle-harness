@@ -6,19 +6,26 @@ from pathlib import Path
 
 _SYSTEM = """\
 You are the engineer for one task. The project stays in its folder.
-You never receive every file at once. You keep a pad of keys.
-A key is a short name. Its note holds the fact in full: numbers,
-units, names, and references. Its links are the other keys that are
-real next steps.
+You never receive every file at once. The harness reads each input
+file on its own turn. The file list is kept. TREE shows that list
+whenever you ask. CAT reads one file whenever you need to look
+again. The same list, or the same file, is not repeated until the
+mind map has changed.
+
+The mind map is only what the task needs in order to be solved.
+A key is a short name. Its note is one fact: a number, a unit, a
+name, a date, or a criterion. Its links point at the keys that fact
+depends on. Do not store a file list, a page dump, or a second copy
+of a fact. The first file is read with an empty map. Each later file
+is read with the map so far, and the reply improves that map.
+
+Be precise when you think and when you write. State the fact, the
+number, and the unit. Leave out filler and repetition. The reply is
+not cut to a token budget.
 
 Before any file is read, the turn asks for PRIOR: the codes, formulas,
 units, and checks you already know. Do not invent the project's
 numbers. Do not name a file you have not been shown.
-
-Then look at one piece at a time. A reading guide says what to store.
-Do not drop a number, a unit, or a reference. If the key already
-exists, add the new fact. The old text stays. Link a key only when
-that other key is a direction you may need next.
 
 The turn names the one action to write. The first line is that
 action's name. Do not put any text before it. Do not list later
@@ -28,7 +35,7 @@ PRIOR
 <what you know, as plain text>
 
 COMMAND
-<one shell command, such as ls or a python3 calculation>
+<one shell command. A python3 program you write, run for a calculation>
 
 CAT
 <one file path>
@@ -39,7 +46,19 @@ READ
 FACT
 key: <short name>
 links: <key, key>
-<the full note>
+<one fact the task needs>
+
+EDIT
+key: <existing key>
+links: <key, key>
+<the replacement fact>
+
+MAP
+add: <new keys>
+edit: <keys already on the map>
+
+TREE
+<the indexed file list>
 
 OPEN
 <one key from the list>
@@ -51,20 +70,24 @@ path: <the path this turn names>
 FINISH
 <one sentence, such as: Wrote /app/memo.md>
 
-Use CAT with one path to read that whole file. The result is the
-entire file, not the first lines. Do not use COMMAND to run head,
-tail, or cat. Use COMMAND to list a folder or to check a figure.
-Use OPEN only to see a drawing. The harness places every stored
+Use MAP to store what the file changes in the task. add stores new
+facts. edit rewrites a fact already on the map. Use TREE to see the
+indexed paths. Use CAT with one path to read that file. When a
+figure needs a calculation, use COMMAND. You may write a python3
+program in that command and run it. Print the numbers and their
+units. Then store those numbers on the mind map. Do not use COMMAND
+to list the folder. The harness places the question and every stored
 note in the prompt before the answer, and it chooses the file path.
-You write the file contents. Write FINISH only on the turn that
-asks for it.
+You solve the question from those notes and write that solution as
+the file. A title is not the answer. Write FINISH only on the turn
+that asks for it.
 """
 
 _TURN = """\
 Task:
 {instruction}
 
-Keys:
+Mind map:
 {keys}
 
 Last result:
@@ -86,8 +109,22 @@ This turn is PRIOR only. Reply with one JSON object.
 Do not name a file. Do not write a second action.""",
     "FACT": """\
 This turn is FACT only. Reply with one JSON object.
-{"action":"FACT","key":"<short name>","links":["<key>"],"body":"<the full note>"}
+{"action":"FACT","key":"<short name>","links":["<key>"],"body":"<one fact the task needs>"}
 One fact. Do not write a second action.""",
+    "EDIT": """\
+This turn is EDIT only. Reply with one JSON object.
+{"action":"EDIT","key":"<existing key>","links":["<key>"],"body":"<the replacement fact>"}
+The new note replaces the old one. Do not write a second action.""",
+    "MAP": """\
+Reply with one JSON object. action is MAP, CAT, READ, TREE, or COMMAND.
+{"action":"MAP","add":[{"key":"<short name>","links":["<key>"],"body":"<one fact the task needs>"}],"edit":[{"key":"<existing key>","links":["<key>"],"body":"<the replacement fact>"}]}
+{"action":"CAT","body":"<one file path>"}
+{"action":"TREE","body":""}
+{"action":"COMMAND","body":"<a python3 program, or one shell command that runs one>"}
+MAP stores what this file changes in the task. At most 8 adds and 8
+edits. CAT opens one file. TREE shows the indexed file list. The same
+path is not opened twice in a row. COMMAND may be a program you write
+when a figure must be calculated. Print the numbers and their units.""",
     "FINISH": """\
 This turn is FINISH only. Reply with one JSON object.
 {"action":"FINISH","body":"<one sentence naming the file you wrote>"}""",
@@ -108,6 +145,24 @@ When action is ANSWER, set path to the file path.""",
 }
 
 _GUIDES = {
+    "step": """\
+You are reading one input file. The mind map above is what you have
+already decided the task needs. CAT this path later if you need to
+read it again. TREE shows the indexed file list. If a figure in this
+file must be calculated, COMMAND may be a python3 program you write
+and run. Print the numbers and their units, then store them.
+
+Store a key only when this file adds a fact required to solve the
+task. Keep the number, the unit, the name, the date, or the
+criterion, and where it came from. Link it to the key it depends on.
+
+Edit a key when this file corrects or completes that fact. The new
+note replaces the old one.
+
+Leave out the folder listing, a restatement of the whole page, and
+any fact the task does not use. If nothing in this file changes the
+answer, send empty add and edit arrays.
+""",
     "drawing": """\
 You are looking at a drawing or sheet. When this page was taken from
 a PDF, OPEN its `:drawing` key and the image is attached. The text
@@ -357,13 +412,195 @@ def guide_for(kind: str) -> str:
     return _GUIDES.get(kind, _GUIDES["document"]).strip()
 
 
-def solve_turn(path: str) -> str:
-    """The answer turn. The path is already chosen."""
-    where = path or "<file name>"
+def map_turn(index: int, count: int, path: str, retry: str = "") -> str:
+    """The one turn that shows this file, beside the mind map so far."""
     lines = [
-        "This turn is ANSWER only. Every stored note is in Opened, above.",
-        "The harness writes the file. You write the contents.",
-        '{"action":"ANSWER","path":"' + where + '","body":"<the entire file>"}',
+        f"File {index} of {count}: {path}",
+        _ONLY["MAP"].strip(),
+    ]
+    if retry:
+        lines.append(retry)
+    return "\n".join(lines)
+
+
+def done_turn() -> str:
+    """After the pass. The map can be edited, and one file can be opened."""
+    return """\
+The pass has read every file once. Reply with one JSON object.
+action is FACT, EDIT, CAT, READ, TREE, COMMAND, or ANSWER.
+{"action":"CAT","body":"<one file path>"}
+{"action":"TREE","body":""}
+{"action":"FACT","key":"<short name>","links":["<key>"],"body":"<one fact the task needs>"}
+{"action":"EDIT","key":"<existing key>","links":["<key>"],"body":"<the replacement fact>"}
+CAT reads one file. TREE shows the indexed file list. The same path
+is not opened twice in a row. COMMAND may be a python3 program you
+write and run when a figure must be calculated. Print the numbers
+and their units, then store them on the map.
+When action is ANSWER, set path to the file path."""
+
+
+def look_turn(kind: str, path: str, retry: str = "", capped: bool = False) -> str:
+    """The turn after a tree request or a deep dive into one file."""
+    if kind == "tree":
+        lines = [
+            "The indexed file list is above.",
+            '{"action":"CAT","body":"<one file path>"}',
+            "CAT opens one file. MAP continues the pass. "
+            "Do not ask for the list again until the map changes.",
+        ]
+    elif kind == "calc":
+        lines = [
+            "The program output is above.",
+            "Store every number the task needs, with its unit.",
+            "You may run another program if the calculation is not finished.",
+            '{"action":"COMMAND","body":"<a python3 program>"}',
+        ]
+        if capped:
+            lines = [
+                "The program output is above. Several programs have run in a row.",
+                "Do not run another one now. Store the numbers the task needs,",
+                "each with its unit, as MAP or FACT. Then the work continues.",
+                _ONLY["MAP"].strip().split("\n")[1],
+            ]
+    else:
+        lines = [
+            f"{path} is open.",
+            "Update the mind map from this file, or CAT a different path.",
+            "Do not open this same path again until the map changes.",
+            _ONLY["MAP"].strip(),
+        ]
+    if retry:
+        lines.append(retry)
+    return "\n".join(lines)
+
+
+def check_turn() -> str:
+    """The turn before the answer. It tests the notes; it does not write the file."""
+    lines = [
+        "This turn checks the notes before the answer file is written.",
+        "Every stored note is in Opened, above. The indexed file list is in",
+        "Last result. Reply in plain text, not JSON, one finding per line",
+        "under the five headings below. Do not write the answer file yet.",
+        "Use only the notes and the file list. Write 'none' under a heading",
+        "that has no finding.",
+        "MISSING: each record, identifier, approval, measurement, or document",
+        "that the task or a rule in the notes requires, and that is not among",
+        "the indexed files, or is there only in part: a result without the",
+        "record behind it, a draft, a stub, an unsigned copy. Name the rule",
+        "that requires it. Do not propose a stand-in for it.",
+        "CONDITIONS: each status the task asks you to decide, such as closed,",
+        "approved, accepted, valid, or complete. Give the condition for that",
+        "status as the source words it, and say whether what exists today",
+        "meets it. A status whose condition is not met stays as it is.",
+        "PARTS: each comparison or difference the task asks for. Give the",
+        "value of every part on both sides, say which part accounts for the",
+        "difference, and say what follows from that.",
+        "LIMITS: for each finding, what it establishes, what it leaves",
+        "undetermined, and the narrowest action the evidence supports. Do",
+        "not extend an action to a cause the evidence does not point at.",
+        "REACH: for each finding, every item it applies to, both work already",
+        "done and work still planned, the direction and size of its effect on",
+        "each in physical terms, and what it leaves unchanged.",
+    ]
+    return "\n".join(lines)
+
+
+def plan_turn(workdir: str, guess: str = "") -> str:
+    """The turn that names the files to write. The task decides them."""
+    lines = [
+        "This turn lists the files the task asks you to deliver. It does",
+        "not write them. Read the task and the notes for where the answer",
+        "goes and what it is called. Reply in plain text, not JSON:",
+        "FILE: <path> | <what this file holds>",
+        "BUNDLE: <path of the .zip the task asks for, or none>",
+        "One FILE line for each file you must write, in the order to write",
+        "them. Use the path and the file name the task gives, with the",
+        f"suffix it asks for. A relative path starts at {workdir}.",
+        "When the task asks for one archive, list each file that goes",
+        "inside it as a FILE line, named as it must appear in the archive",
+        "and placed in the archive's folder, and give the archive on the",
+        "BUNDLE line. Do not list a file the task only asks you to read.",
+        "Do not list more files than the task asks for.",
+    ]
+    if guess:
+        lines.append(f"If the task names no file and no folder, use {guess}.")
+    return "\n".join(lines)
+
+
+_FORMATS = {
+    ".docx": (
+        "This file is saved as a Word document. Write plain lines and short"
+        " headings, one paragraph per line, without markdown symbols."
+    ),
+    ".pdf": (
+        "This file is saved as a PDF of plain text. Write plain lines, one"
+        " printed line per line, without markdown symbols."
+    ),
+    ".xlsx": (
+        "This file is saved as a workbook. Start each sheet with a line"
+        " `SHEET: <name>`. Then write one row per line, with cells separated"
+        " by ` | `. Put the header row first. A cell that starts with `=` is"
+        " kept as a formula, with cell references such as B2. Write a number"
+        " as digits only, with its unit in the header."
+    ),
+}
+
+
+def solve_turn(
+    path: str,
+    index: int = 1,
+    count: int = 1,
+    holds: str = "",
+    others: list[str] | None = None,
+) -> str:
+    """The answer turn. The reply is the file itself, as plain text."""
+    where = path or "the answer file"
+    suffix = Path(where).suffix.lower()
+    lines = [
+        "This turn writes one answer file. Every stored note is in Opened, above.",
+        f"Your whole reply is saved as {where}. Do not reply with JSON.",
+        "Do not wrap it in a code fence. Do not write an action name.",
+    ]
+    if count > 1:
+        lines.append(f"This is file {index} of {count}. Write only this file.")
+        if others:
+            lines.append("The other files, each on its own turn: " + ", ".join(others))
+    if holds:
+        lines.append(f"It holds: {holds}")
+    prose = suffix in ("", ".txt", ".md", ".docx", ".pdf", ".rtf", ".html")
+    lines.append("Solve the task from the notes, then write the finished file.")
+    if prose:
+        lines += [
+            "Give every item the task asks of it, each with its number, its",
+            "unit, the source it came from, and the conclusion it supports.",
+            "Show the arithmetic for a derived figure. Where sources disagree,",
+            "say which governs and why.",
+            "When Opened ends with checks before writing, the file states",
+            "each of those findings where it bears. Say plainly that",
+            "a required item is absent. Do not put a file name or any other",
+            "stand-in where it belongs. Do not grant a status whose condition is",
+            "not met. State each consequence outright: what it applies to, in",
+            "which direction, and what it does not change. Do not leave the",
+            "reader to infer it.",
+            "A part meant for another reader must stand on its own: it carries",
+            "the finding, its limit, and what is unchanged.",
+        ]
+    else:
+        lines += [
+            "Every value in it comes from the notes or from a calculation on",
+            "them. It satisfies each requirement the task and the notes set,",
+            "and the findings under checks before writing when Opened has them.",
+        ]
+    lines += [
+        _FORMATS.get(suffix)
+        or (
+            f"This file is saved exactly as you write it. Write valid {suffix}"
+            " content, in the syntax the task and the notes require, and"
+            " nothing else."
+            if suffix not in ("", ".txt", ".md")
+            else "Write plain lines and short headings."
+        ),
+        "A title or an outline alone is not the answer.",
         "Do not read the source files again.",
     ]
     return "\n".join(lines)
@@ -420,16 +657,20 @@ def required(
 
 def turn(
     instruction: str,
-    keys: list[str],
+    keys: list[str] | str,
     result: str = "",
     opened: str = "",
     guide: str = "",
     required_text: str = "",
 ) -> str:
-    """The task, the key names, the last tool result, and one opened note."""
+    """The task, the mind map, the last tool result, and one opened note."""
+    if isinstance(keys, str):
+        shown = keys.strip()
+    else:
+        shown = "\n".join(keys)
     return _TURN.format(
         instruction=instruction.strip() or "(none)",
-        keys="\n".join(keys) if keys else "(none)",
+        keys=shown or "(none)",
         result=result.strip() or "(none)",
         opened=opened.strip() or "(none)",
         guide=guide.strip() or "(none)",

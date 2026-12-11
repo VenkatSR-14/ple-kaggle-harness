@@ -19,7 +19,7 @@ KIT_SCRATCH_DISK_BYTES = 1_000_000_000
 # Leave time to write the answer before the kit cancels the task.
 RESERVE_SEC = 180
 # The pad in box 1. A new note that would pass this is refused.
-# Notes already stored are kept whole and are never shortened.
+# An edit may replace a note with a shorter one.
 SCRATCH_MAX_BYTES = 64_000_000
 SCRATCH_PATH = "/tmp/scratch.json"
 PRIOR_KEY = "prior"
@@ -29,13 +29,30 @@ PAGE_DIR = "/tmp/pages"
 IMAGE_MAX_PX = 4096
 # Local AI Studio model. A submitted entry uses the kit's model instead.
 LOCAL_MODEL = "gemini-4-neon"
-MAX_OUTPUT_TOKENS = 8192
 # Used only when the kit did not set a task clock.
 LOCAL_MAX_TURNS = 200
 # How much of a tool result is pasted into the next prompt.
 RESULT_CHARS = 8000
+# One file is shown on one turn, then dropped. A longer file is cut here.
+FILE_CHARS = 50_000
+# Mind map carried into the next file. Older keys collapse past this.
+MAP_PROMPT_CHARS = 24_000
+# One node the model writes. The task's facts, not the source page.
+KEY_NOTE_CHARS = 1000
+# How many keys one file may add, and how many it may edit.
+MAX_MAP_ITEMS = 8
 # Every stored note is pasted before the answer. Past this, each note is cut.
 DOSSIER_CHARS = 100_000
+# Calculation programs in a row before the numbers must be stored.
+MAX_CALC_RUN = 3
+# Files one task may ask for. More than this is read as a parsing fault.
+MAX_ANSWER_FILES = 24
+# Looks and programs after the file pass. Then the notes must be enough.
+MAX_LOOKS_AFTER_PASS = 40
+# Times one file may be opened again after the pass.
+MAX_REOPENS = 3
+# An answer shorter than this is a title or a stub. It is asked for again.
+MIN_ANSWER_CHARS = 400
 # A busy call, a dropped call, or an empty reply is tried again.
 # 400 and 401 and 403 stop.
 MODEL_RETRY_ATTEMPTS = 6
