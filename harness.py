@@ -165,6 +165,7 @@ class Harness:
         user: str,
         image: bytes | None,
         allowed: tuple[str, ...],
+        mode: str = "",
     ) -> ModelReply:
         """Send one turn. Attach a page image when the opened key has one."""
         text, incoming, outgoing, cached = await self.model.complete(
@@ -172,6 +173,7 @@ class Harness:
             user,
             image,
             allowed,
+            mode=mode,
         )
         await self.report_tokens(
             self.model.name,
@@ -232,11 +234,12 @@ class Harness:
                     break
             sent.add(user)
             allowed = self._allowed()
-            if allowed == ("ANSWER",) and not self.checked:
-                await self._plan_files(state)
-                await self._add_checks(state)
-                user = self._turn_user(state)
-                sent.add(user)
+            if allowed == ("ANSWER",):
+                try:
+                    note = await self._deliver(state)
+                except (GuardError, tb.TaskError) as exc:
+                    note = f"Stopped while writing the answer. {exc}"
+                break
             try:
                 reply = await self.ask_model(user, state.image, allowed)
             except ModelError as exc:
@@ -474,7 +477,7 @@ class Harness:
             prompt.check_turn(),
         )
         try:
-            reply = await self.ask_model(user, None, ("ANSWER",))
+            reply = await self.ask_model(user, None, ("ANSWER",), "think")
         except ModelError as exc:
             await self.session.log(f"checks skipped: {exc}")
             return
@@ -485,6 +488,296 @@ class Harness:
             return
         state.opened = f"{state.opened}\n\nchecks before writing\n{text}"
         await self.session.log(f"checks before writing, {len(text)} chars\n{text}")
+
+    # ---- delivery: plan, check, solve, write, test, fix -------------------
+
+    async def _deliver(self, state: "_Turn") -> str:
+        """Write every file the task asks for, then test them and fix defects.
+
+        The loop hands over here once. Each step has its own turn, so the
+        thinking is stored before a file is written, and a written file is
+        tested while there is still time to correct it.
+        """
+        await self._plan_files(state)
+        if not self.checked:
+            await self._add_checks(state)
+        if not self._short_of_time():
+            await self._add_design(state)
+        for index in range(len(self.targets)):
+            if self.guard.must_stop() and self.guard.answer_written:
+                await self.session.log("no time left for the remaining files")
+                break
+            await self._write_one(state, index)
+        await self._write_bundle()
+        if not self.written:
+            return "No answer file could be written."
+        await self._verify(state)
+        names = ", ".join(self.written)
+        return f"Wrote {names}." + (f" Bundle {self.bundle}." if self.bundle else "")
+
+    def _short_of_time(self) -> bool:
+        """True when the clock leaves room only for writing the files."""
+        left = self.session.time_left()
+        if left is None:
+            return False
+        return left <= constants.RESERVE_SEC + constants.MODEL_CALL_TIMEOUT_SEC
+
+    async def _plain_turn(
+        self,
+        state: "_Turn",
+        shown: str,
+        ask: str,
+        mode: str,
+    ) -> str:
+        """One plain-text turn with the notes loaded. Empty when the call fails."""
+        user = prompt.turn(
+            state.instruction,
+            self.scratch.prompt_view(),
+            _clip(shown),
+            state.opened,
+            "",
+            ask,
+        )
+        try:
+            reply = await self.ask_model(user, None, ("ANSWER",), mode)
+        except ModelError as exc:
+            await self.session.log(f"turn failed: {exc}")
+            return ""
+        _path, text = actions.parse_answer(reply.text).answer()
+        return text.strip()
+
+    async def _add_design(self, state: "_Turn") -> None:
+        """One turn works the solution out. The writing turns copy from it."""
+        listing = "Indexed files\n" + "\n".join(self.files)
+        text = await self._plain_turn(
+            state, listing, prompt.design_turn(self.targets), "think"
+        )
+        if not text:
+            await self.session.log("worked solution skipped")
+            return
+        state.opened = f"{state.opened}\n\nworked solution\n{text}"
+        await self.session.log(f"worked solution, {len(text)} chars\n{text}")
+
+    async def _write_one(
+        self,
+        state: "_Turn",
+        index: int,
+        defects: str = "",
+    ) -> bool:
+        """Write one file: typed text, or a program that builds it."""
+        path, holds = self.targets[index]
+        others = [
+            Path(other).name
+            for at, (other, _h) in enumerate(self.targets)
+            if at != index
+        ]
+        suffix = Path(path).suffix.lower()
+        prose = suffix in ("", ".txt", ".md", ".docx", ".pdf", ".rtf", ".html")
+        shown = "The notes are loaded."
+        note = ""
+        if defects:
+            shown = (
+                f"The file {path} as it is now\n"
+                f"{await self._file_text(path)}"
+            )
+            note = (
+                "This file was written and then tested. Write the whole file"
+                " again with these defects corrected, and keep every part"
+                f" that was right:\n{defects}"
+            )
+        best = ""
+        program_ok = True
+        for attempt in range(1, constants.MAX_WRITE_TRIES + 1):
+            if attempt > 1 and self.guard.must_stop():
+                break
+            ask = prompt.solve_turn(
+                path, index + 1, len(self.targets), holds, others, note, program_ok
+            )
+            text = await self._plain_turn(state, shown, ask, "write")
+            if not text:
+                note = f"Attempt {attempt} came back empty. Send the whole file."
+                continue
+            code = _program(text)
+            if code is not None:
+                if not program_ok:
+                    note = "Programs are not available now. Send the file itself."
+                    continue
+                error = await self._build(path, code, index)
+                if not error:
+                    await self.session.log(
+                        f"built {path} with a program, {len(code)} chars"
+                    )
+                    return True
+                await self.session.log(f"program for {path} failed: {error[:300]}")
+                shown = f"Output of the program for {path}\n{error}"
+                note = (
+                    f"Attempt {attempt}: the program did not produce {path}."
+                    " Its output is in Last result. Correct the program, or"
+                    " send the file itself when it can be typed."
+                )
+                if "No module named" in error or "not found" in error:
+                    note += " Use only what is installed."
+                continue
+            if suffix in prompt.untyped():
+                note = (
+                    f"A {suffix} file cannot be typed. Reply with a first line"
+                    " PROGRAM and then the Python program that writes it."
+                )
+                continue
+            best = text if len(text) > len(best) else best
+            if (
+                prose
+                and len(text) < constants.MIN_ANSWER_CHARS
+                and attempt < constants.MAX_WRITE_TRIES
+            ):
+                note = (
+                    f"Attempt {attempt} was only {len(text)} characters."
+                    " Write the complete document, not a title."
+                )
+                await self.session.log(f"answer too short, {len(text)} chars")
+                continue
+            await self._save_text(path, text)
+            return True
+        if best:
+            await self._save_text(path, best)
+            return True
+        await self.session.log(f"could not write {path}")
+        return False
+
+    async def _save_text(self, path: str, text: str) -> None:
+        """Save a typed file in the format its name calls for."""
+        if self.guard.phase is Phase.ASSIMILATE:
+            self.scratch.write_scratch()
+        self.written[path] = await self.scratch.write_answer(path, text)
+        self.answer_at = path
+        await self.session.log(f"answer text {len(text)} chars for {path}")
+
+    async def _build(self, path: str, code: str, index: int) -> str:
+        """Run a program that writes `path`. Empty means the file is there."""
+        script = f"/tmp/harness_build_{index}.py"
+        try:
+            await self.session.write_file(script, code)
+            folder = str(Path(path).parent)
+            result = await self.run_command(
+                f"mkdir -p {_quote(folder)} && python3 {script}",
+                constants.BUILD_TIMEOUT_SEC,
+            )
+            output = _clip(str(result.get("output") or ""))
+            if result.get("exit_code") not in (0, None):
+                return output or f"exit {result.get('exit_code')}"
+            probe = await self.run_command(
+                f"test -s {_quote(path)} && echo present || echo absent"
+            )
+            if "present" not in str(probe.get("output") or ""):
+                return (
+                    f"{output}\nThe program ended without an error but"
+                    f" {path} is missing or empty."
+                )
+            data = await self.session.read_file(path)
+        except (tb.TaskError, GuardError) as exc:
+            return f"The program could not be run. {exc}"
+        if self.guard.phase is Phase.ASSIMILATE:
+            self.scratch.write_scratch()
+        self.guard.mark_answer()
+        self.written[path] = data
+        self.answer_at = path
+        return ""
+
+    async def _write_bundle(self) -> None:
+        """Zip the written files when the task asks for one archive."""
+        if not self.bundle or not self.written:
+            return
+        members = {
+            place.member_name(self.bundle, name): data
+            for name, data in self.written.items()
+        }
+        try:
+            await self.session.write_file(self.bundle, place.zip_bytes(members))
+        except tb.TaskError as exc:
+            await self.session.log(f"bundle not written: {exc}")
+            return
+        await self.session.log(f"bundle {self.bundle} with {len(members)} file(s)")
+
+    async def _file_text(self, path: str) -> str:
+        """A written file as text, for the turn that tests or corrects it."""
+        data = self.written.get(path)
+        if data is None:
+            return "(not written)"
+        if isinstance(data, str):
+            text = data
+        else:
+            try:
+                text = Reader().read(path, data).plain_text().strip()
+            except Exception:  # A file the reader cannot parse is still shown.
+                text = ""
+            if not text:
+                text = data.decode("utf-8", errors="replace")
+        if len(text) > constants.VERIFY_FILE_CHARS:
+            half = constants.VERIFY_FILE_CHARS // 2
+            text = (
+                text[:half]
+                + f"\n[{len(text) - 2 * half} characters not shown]\n"
+                + text[-half:]
+            )
+        return text
+
+    async def _verify(self, state: "_Turn") -> None:
+        """Test the written files against the task. Rewrite a file with a defect."""
+        runs_left = constants.MAX_VERIFY_RUNS
+        for round_no in range(1, constants.MAX_FIX_ROUNDS + 1):
+            output = ""
+            fixes: dict[str, list[str]] = {}
+            while True:
+                if self._short_of_time():
+                    await self.session.log("no time left to test the files")
+                    return
+                blocks = []
+                for path in self.written:
+                    blocks.append(f"{path}\n{await self._file_text(path)}")
+                shown = "\n\n".join(blocks)
+                if output:
+                    shown = f"Output of the last test\n{output}\n\n{shown}"
+                text = await self._plain_turn(
+                    state, shown, prompt.verify_turn(runs_left, round_no), "think"
+                )
+                if not text:
+                    return
+                command, fixes = _verdict(text, list(self.written))
+                if command and runs_left > 0:
+                    runs_left -= 1
+                    try:
+                        result = await self.run_command(command)
+                        output = str(result.get("output") or "") or (
+                            f"exit {result.get('exit_code')}"
+                        )
+                    except (tb.TaskError, GuardError) as exc:
+                        output = f"The command could not be run. {exc}"
+                    output = f"$ {command}\n{_clip(output)}"
+                    await self.session.log(f"test run: {command[:200]}")
+                    continue
+                break
+            if not fixes:
+                await self.session.log(f"files tested, round {round_no}: pass")
+                return
+            await self.session.log(
+                f"files tested, round {round_no}: "
+                + "; ".join(f"{p}: {len(d)} defect(s)" for p, d in fixes.items())
+            )
+            paths = [path for path, _holds in self.targets]
+            for path, defects in fixes.items():
+                if self._short_of_time():
+                    break
+                if path not in paths:
+                    continue
+                before = self.written.get(path)
+                done = await self._write_one(
+                    state, paths.index(path), "\n".join(defects)
+                )
+                if not done and before is not None:
+                    # A failed correction leaves the first file in place.
+                    self.written[path] = before
+                    await self.session.write_file(path, before)
+            await self._write_bundle()
 
     def _finish_look(self) -> None:
         """A map update ends the look. The pass moves on only for its own file."""
@@ -1080,6 +1373,55 @@ def _lists_files(command: str) -> bool:
         return True
     lowered = text.lower()
     return any(token in lowered for token in ("os.walk", "listdir", "glob.glob"))
+
+
+def _program(text: str) -> str | None:
+    """The Python program in a reply that starts with PROGRAM, else None."""
+    lines = text.strip().splitlines()
+    if not lines:
+        return None
+    head = lines[0].strip().strip("*#`: ").upper()
+    if head != "PROGRAM":
+        return None
+    body = "\n".join(lines[1:]).strip()
+    if body.startswith("```"):
+        inner = body.splitlines()[1:]
+        for at in range(len(inner) - 1, -1, -1):
+            if inner[at].strip().startswith("```"):
+                inner = inner[:at]
+                break
+        body = "\n".join(inner)
+    return body.strip() + "\n" if body.strip() else None
+
+
+def _verdict(text: str, written: list[str]) -> tuple[str, dict[str, list[str]]]:
+    """A test command, or the defects by file. Both empty means the files pass."""
+    command = ""
+    fixes: dict[str, list[str]] = {}
+    names = {Path(path).name: path for path in written}
+    for raw in text.splitlines():
+        line = raw.strip().lstrip("-*• ").strip()
+        head = line.split(":", 1)[0].strip().strip("*`").upper()
+        if head == "RUN" and ":" in line and not command:
+            command = line.split(":", 1)[1].strip().strip("`")
+        elif head == "FIX" and ":" in line:
+            rest = line.split(":", 1)[1].strip()
+            given, _bar, what = rest.partition("|")
+            given = given.strip().strip("`\"'")
+            path = given if given in written else names.get(Path(given).name, "")
+            if not path and len(written) == 1:
+                path = written[0]
+                what = what or rest
+            if path and (what.strip() or given):
+                fixes.setdefault(path, []).append(what.strip() or rest)
+    if fixes:
+        command = ""
+    return command, fixes
+
+
+def _quote(text: str) -> str:
+    """One shell word."""
+    return "'" + text.replace("'", "'\\''") + "'"
 
 
 def _clip(text: str) -> str:

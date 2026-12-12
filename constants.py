@@ -58,11 +58,26 @@ MIN_ANSWER_CHARS = 400
 MODEL_RETRY_ATTEMPTS = 6
 MODEL_CALL_TIMEOUT_SEC = 1500
 # The model's reply limit covers its private thinking and its text together.
-# A writing turn bounds thinking so the file has room. A reply that reaches
-# the limit before any text is asked again at the next, smaller, value.
-WRITE_THINK_BUDGETS = (16384, 4096, 1024)
-LOOK_THINK_BUDGETS = (None, 8192, 1024)
+# Each mode lists thinking settings to try in order. A reply that reaches the
+# limit before any text is asked again at the next setting, never the same one.
+# A measured call showed the model overruns a token budget twelve times over,
+# and keeps to a level, so levels are used. None is the model's own default.
+# The solution is worked out on its own turn, so a writing turn thinks little.
+_LOW = {"thinkingLevel": "low"}
+_LEAST = {"thinkingLevel": "minimal"}
+THINK_BUDGETS = {
+    "look": (None, _LOW, _LEAST),
+    "think": (None, _LOW, _LEAST),
+    "write": (_LOW, _LEAST, None),
+}
 # A file longer than one reply is written in parts and joined.
 MAX_ANSWER_PARTS = 12
+# Tries for one file before the best reply so far is kept.
+MAX_WRITE_TRIES = 3
+# After the files are written they are checked against the task and fixed.
+MAX_FIX_ROUNDS = 2
+MAX_VERIFY_RUNS = 6
+VERIFY_FILE_CHARS = 60_000
+BUILD_TIMEOUT_SEC = 600
 MODEL_RETRY_WAIT_SEC = 5
 MODEL_RETRY_WAIT_MAX_SEC = 30

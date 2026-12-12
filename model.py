@@ -59,10 +59,17 @@ class ModelClient:
         image: bytes | None = None,
         allowed: tuple[str, ...] = (),
         effort: str = "low",
+        mode: str = "",
     ) -> tuple[str, int, int, int]:
-        """Return reply text, input tokens, output tokens, and cached input tokens."""
+        """Return reply text, input tokens, output tokens, and cached input tokens.
+
+        `mode` is look, think, or write. It sets how much of the reply the
+        model may spend on private thinking.
+        """
         # The answer file is long prose. A JSON schema collapses it to a stub.
         plain = tuple(allowed) == ("ANSWER",)
+        if mode not in constants.THINK_BUDGETS:
+            mode = "write" if plain else "look"
         key = _call_key(self.name, system, user, image, allowed, effort)
         hit = self._seen.get(key)
         if hit is not None:
@@ -71,7 +78,7 @@ class ModelClient:
             return text, 0, 0, incoming
         if self._uses_studio():
             result = await asyncio.to_thread(
-                self._studio, system, user, image, allowed, plain
+                self._studio, system, user, image, allowed, plain, mode
             )
         else:
             result = await asyncio.to_thread(
@@ -94,6 +101,7 @@ class ModelClient:
         image: bytes | None,
         allowed: tuple[str, ...],
         plain: bool = False,
+        mode: str = "look",
     ) -> tuple[str, int, int, int]:
         key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not key:
@@ -108,9 +116,7 @@ class ModelClient:
             })
         url = f"{_GEMINI}/{self.name}:generateContent"
         headers = {"x-goog-api-key": key}
-        budgets = (
-            constants.WRITE_THINK_BUDGETS if plain else constants.LOOK_THINK_BUDGETS
-        )
+        budgets = constants.THINK_BUDGETS[mode]
 
         def ask(pieces: list[str], level: int):
             contents: list[dict] = [{"role": "user", "parts": parts}]
@@ -119,11 +125,20 @@ class ModelClient:
                     {"role": "model", "parts": [{"text": "".join(pieces)}]}
                 )
                 contents.append({"role": "user", "parts": [{"text": _CONTINUE}]})
-            body = _post(
-                url,
-                _studio_payload(system, contents, allowed, plain, budgets[level]),
-                headers,
-            )
+            try:
+                body = _post(
+                    url,
+                    _studio_payload(
+                        system, contents, allowed, plain, budgets[level]
+                    ),
+                    headers,
+                )
+            except ModelError as exc:
+                if budgets[level] and "HTTP 400" in str(exc):
+                    # The model does not take this setting. Try the next one.
+                    print(f"model refused thinking setting {level}", flush=True)
+                    raise _Spent(str(exc)) from exc
+                raise
             usage = body.get("usageMetadata") or {}
             text, cut = _gemini_text(body)
             return (
@@ -287,12 +302,12 @@ def _studio_payload(
     parts: list[dict],
     allowed: tuple[str, ...],
     plain: bool = False,
-    budget: int | None = None,
+    thinking: dict | None = None,
 ) -> dict:
-    """`budget` bounds private thinking so the reply text has room."""
+    """`thinking` bounds private thinking so the reply text has room."""
     config: dict = {"temperature": 0.2}
-    if budget is not None:
-        config["thinkingConfig"] = {"thinkingBudget": budget}
+    if thinking:
+        config["thinkingConfig"] = dict(thinking)
     if not plain:
         config["responseMimeType"] = "application/json"
         config["responseSchema"] = _schema(allowed)

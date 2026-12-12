@@ -505,6 +505,71 @@ def check_turn() -> str:
     return "\n".join(lines)
 
 
+def design_turn(files: list[tuple[str, str]]) -> str:
+    """The turn that works the solution out. The files are written after it."""
+    names = "\n".join(
+        f"{index}. {path}" + (f" | {holds}" if holds else "")
+        for index, (path, holds) in enumerate(files, 1)
+    )
+    lines = [
+        "This turn works out the solution. It does not write a file. Every",
+        "stored note, and the checks, are in Opened, above. The files to",
+        "write are:",
+        names,
+        "Reply in plain text, not JSON, under these three headings.",
+        "REQUIREMENTS: number every requirement the task, the notes, and the",
+        "source rules set on the answer: each thing to deliver, each limit",
+        "to meet, each format, name, unit, or count that is fixed. Leave",
+        "none out. One line each, with where it comes from.",
+        "SOLUTION: for each file, every decision and every value it must",
+        "hold, worked out here in full: the inputs, the arithmetic, the",
+        "result with its unit. Where a requirement constrains a choice, show",
+        "that the choice meets it, with the margin.",
+        "COVERAGE: for each numbered requirement, the file and the part of",
+        "it that meets it. A requirement that nothing meets is a gap: go",
+        "back and solve it before you finish this turn.",
+        "Be complete and compact. The writing turns copy from this; they do",
+        "not solve again.",
+    ]
+    return "\n".join(lines)
+
+
+def verify_turn(runs_left: int, round_no: int) -> str:
+    """The turn after writing. It tests the written files against the task."""
+    lines = [
+        "This turn checks the files you wrote. It does not write a file.",
+        "Each written file is in Last result. The notes, the checks, and the",
+        "worked solution are in Opened. Go through every numbered",
+        "requirement, and every rule the task and the notes set, and test",
+        "the file contents against it. Reply in plain text, not JSON, with",
+        "exactly one of these:",
+        "PASS",
+        "when every requirement is met by what the files actually contain.",
+        "FIX: <path> | <what is wrong, and what the file must hold instead>",
+        "one line for each defect: a requirement not met, a part left out, a",
+        "value that disagrees with the notes or the worked solution, a",
+        "format, name, or structure the task would reject, a reference to",
+        "something that is not in the file. Give the correct value. Do not",
+        "ask for a change of style or wording that no requirement calls for.",
+    ]
+    if runs_left > 0:
+        lines += [
+            "RUN: <one shell command>",
+            "to test a written file before you decide. Use it when the task",
+            "gives a checker, validator, test script, or schema, or when a",
+            "short program of your own can measure what a requirement fixes.",
+            "The command runs in the task folder and its output comes back",
+            f"on the next turn. {runs_left} run(s) left. A test must not",
+            "change the answer files.",
+        ]
+    if round_no > 1:
+        lines.append(
+            "The files were already corrected once. Name only defects that"
+            " remain."
+        )
+    return "\n".join(lines)
+
+
 def plan_turn(workdir: str, guess: str = "") -> str:
     """The turn that names the files to write. The task decides them."""
     lines = [
@@ -546,14 +611,29 @@ _FORMATS = {
 }
 
 
+# Formats that are bytes, with no writer here. Only a program can make them.
+_UNTYPED = {
+    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".pptx",
+    ".xls", ".doc", ".dwg", ".zip", ".ifczip", ".parquet", ".pkl", ".npy",
+    ".npz", ".mp4", ".rvt", ".odt", ".ods",
+}
+
+
+def untyped() -> set[str]:
+    """Suffixes that only a program can write."""
+    return _UNTYPED
+
+
 def solve_turn(
     path: str,
     index: int = 1,
     count: int = 1,
     holds: str = "",
     others: list[str] | None = None,
+    note: str = "",
+    program: bool = True,
 ) -> str:
-    """The answer turn. The reply is the file itself, as plain text."""
+    """The answer turn. The reply is the file itself, or a program that writes it."""
     where = path or "the answer file"
     suffix = Path(where).suffix.lower()
     lines = [
@@ -561,6 +641,8 @@ def solve_turn(
         f"Your whole reply is saved as {where}. Do not reply with JSON.",
         "Do not wrap it in a code fence. Do not write an action name.",
     ]
+    if note:
+        lines.append(note)
     if count > 1:
         lines.append(f"This is file {index} of {count}. Write only this file.")
         if others:
@@ -568,7 +650,28 @@ def solve_turn(
     if holds:
         lines.append(f"It holds: {holds}")
     prose = suffix in ("", ".txt", ".md", ".docx", ".pdf", ".rtf", ".html")
-    lines.append("Solve the task from the notes, then write the finished file.")
+    lines.append(
+        "Write the finished file from the notes and the worked solution in"
+        " Opened. Copy its values; do not solve again."
+    )
+    typed = suffix not in _UNTYPED
+    if program:
+        lines += [
+            "When the file is easier to compute than to type, reply instead",
+            "with a first line that is only the word PROGRAM, and then a",
+            "Python 3 program. Use this for a file with many values or",
+            "coordinates, for geometry, for a format with its own structure",
+            "or cross-references, and for a changed copy of a file the task",
+            "gave: open the original, change it, save the copy. The program",
+            f"runs once in the task folder and must write exactly {where}.",
+            "It reads only files in the task folder. It prints a short",
+            "summary of what it wrote. If a library is missing its error",
+            "comes back and you write the file another way.",
+        ]
+        if not typed:
+            lines.append(
+                f"A {suffix} file cannot be typed as text. Reply with PROGRAM."
+            )
     if prose:
         lines += [
             "Give every item the task asks of it, each with its number, its",
@@ -592,7 +695,9 @@ def solve_turn(
             "and the findings under checks before writing when Opened has them.",
         ]
     lines += [
-        _FORMATS.get(suffix)
+        ""
+        if not typed
+        else _FORMATS.get(suffix)
         or (
             f"This file is saved exactly as you write it. Write valid {suffix}"
             " content, in the syntax the task and the notes require, and"
@@ -603,7 +708,7 @@ def solve_turn(
         "A title or an outline alone is not the answer.",
         "Do not read the source files again.",
     ]
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if line)
 
 
 def allowed(
