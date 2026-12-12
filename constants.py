@@ -56,5 +56,13 @@ MIN_ANSWER_CHARS = 400
 # A busy call, a dropped call, or an empty reply is tried again.
 # 400 and 401 and 403 stop.
 MODEL_RETRY_ATTEMPTS = 6
+MODEL_CALL_TIMEOUT_SEC = 1500
+# The model's reply limit covers its private thinking and its text together.
+# A writing turn bounds thinking so the file has room. A reply that reaches
+# the limit before any text is asked again at the next, smaller, value.
+WRITE_THINK_BUDGETS = (16384, 4096, 1024)
+LOOK_THINK_BUDGETS = (None, 8192, 1024)
+# A file longer than one reply is written in parts and joined.
+MAX_ANSWER_PARTS = 12
 MODEL_RETRY_WAIT_SEC = 5
 MODEL_RETRY_WAIT_MAX_SEC = 30

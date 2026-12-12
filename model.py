@@ -28,8 +28,19 @@ _EMPTY_REPLIES = {
 }
 
 
+_CONTINUE = (
+    "Your reply stopped at the model's size limit. Continue from the exact"
+    " character where it stopped. Do not repeat anything already written."
+    " Do not add an opening line, a note, or a code fence."
+)
+
+
 class ModelError(Exception):
     """The model call failed."""
+
+
+class _Spent(ModelError):
+    """The reply reached the model's size limit before any text."""
 
 
 class ModelClient:
@@ -97,21 +108,34 @@ class ModelClient:
             })
         url = f"{_GEMINI}/{self.name}:generateContent"
         headers = {"x-goog-api-key": key}
-        def fetch() -> tuple[str, int, int, int]:
+        budgets = (
+            constants.WRITE_THINK_BUDGETS if plain else constants.LOOK_THINK_BUDGETS
+        )
+
+        def ask(pieces: list[str], level: int):
+            contents: list[dict] = [{"role": "user", "parts": parts}]
+            if pieces:
+                contents.append(
+                    {"role": "model", "parts": [{"text": "".join(pieces)}]}
+                )
+                contents.append({"role": "user", "parts": [{"text": _CONTINUE}]})
             body = _post(
                 url,
-                _studio_payload(system, parts, allowed, plain),
+                _studio_payload(system, contents, allowed, plain, budgets[level]),
                 headers,
             )
             usage = body.get("usageMetadata") or {}
+            text, cut = _gemini_text(body)
             return (
-                _gemini_text(body),
+                text,
+                cut,
                 int(usage.get("promptTokenCount") or 0),
-                int(usage.get("candidatesTokenCount") or 0),
+                int(usage.get("candidatesTokenCount") or 0)
+                + int(usage.get("thoughtsTokenCount") or 0),
                 int(usage.get("cachedContentTokenCount") or 0),
             )
 
-        return _retry_empty(fetch)
+        return _converse(ask, len(budgets), plain)
 
     def _gateway(
         self,
@@ -135,25 +159,46 @@ class ModelClient:
                 "image_url": {"url": f"data:image/png;base64,{encoded}"},
             })
         url = self.gateway.rstrip("/") + "/chat/completions"
-        payload = _gateway_payload(self.name, system, content, claude)
         headers = {"Authorization": f"Bearer {key}"}
+        plain = tuple(_allowed) == ("ANSWER",)
 
-        def fetch() -> tuple[str, int, int, int]:
-            body = _post(url, payload, headers)
+        def ask(pieces: list[str], level: int):
+            payload = _gateway_payload(self.name, system, content, claude)
+            if pieces:
+                payload["messages"].append(
+                    {"role": "assistant", "content": "".join(pieces)}
+                )
+                payload["messages"].append({"role": "user", "content": _CONTINUE})
+            if level and not claude:
+                payload["reasoning_effort"] = "low"
+            try:
+                body = _post(url, payload, headers)
+            except ModelError as exc:
+                if "reasoning_effort" not in payload or "HTTP 400" not in str(exc):
+                    raise
+                # This gateway does not take the setting. Send without it.
+                payload.pop("reasoning_effort")
+                body = _post(url, payload, headers)
             choices = body.get("choices") or []
             if not choices:
                 raise ModelError("the gateway returned no reply")
             message = choices[0].get("message") or {}
+            text = str(message.get("content") or "")
+            cut = choices[0].get("finish_reason") == "length"
+            if not text.strip() and cut:
+                print("model empty reply finish=length", flush=True)
+                raise _Spent("the model reached its size limit before any text")
             usage = body.get("usage") or {}
             details = usage.get("prompt_tokens_details") or {}
             return (
-                str(message.get("content") or ""),
+                text,
+                cut,
                 int(usage.get("prompt_tokens") or 0),
                 int(usage.get("completion_tokens") or 0),
                 int(details.get("cached_tokens") or 0),
             )
 
-        return _retry_empty(fetch)
+        return _converse(ask, 2, plain)
 
 
 def load_env() -> None:
@@ -242,14 +287,18 @@ def _studio_payload(
     parts: list[dict],
     allowed: tuple[str, ...],
     plain: bool = False,
+    budget: int | None = None,
 ) -> dict:
+    """`budget` bounds private thinking so the reply text has room."""
     config: dict = {"temperature": 0.2}
+    if budget is not None:
+        config["thinkingConfig"] = {"thinkingBudget": budget}
     if not plain:
         config["responseMimeType"] = "application/json"
         config["responseSchema"] = _schema(allowed)
     return {
         "systemInstruction": {"parts": [{"text": system}]},
-        "contents": [{"role": "user", "parts": parts}],
+        "contents": parts,
         "generationConfig": config,
     }
 
@@ -276,21 +325,58 @@ def _gateway_payload(
     return payload
 
 
-def _retry_empty(fetch) -> tuple[str, int, int, int]:
+def _converse(ask, levels: int, joined: bool) -> tuple[str, int, int, int]:
+    """Get one whole reply within the model's size limit.
+
+    A reply that reaches the limit before any text is asked again with less
+    thinking, never with the same request. A written reply cut at the limit
+    is continued and the parts are joined.
+    """
+    pieces: list[str] = []
+    totals = [0, 0, 0]
+    parts = constants.MAX_ANSWER_PARTS if joined else 1
+    start = 0
+    for _ in range(parts):
+        got = None
+        for level in range(start, levels):
+            try:
+                got = _retry_empty(lambda: ask(pieces, level))
+                # Later parts start at the level that produced text.
+                start = level
+                break
+            except _Spent:
+                print(f"model size limit reached, thinking level {level}", flush=True)
+        if got is None:
+            if pieces:
+                break
+            raise ModelError("the model reached its size limit before any text")
+        text, cut, incoming, outgoing, cached = got
+        totals[0] += incoming
+        totals[1] += outgoing
+        totals[2] += cached
+        pieces.append(text)
+        if not cut:
+            break
+        if joined:
+            print(f"model reply cut at the size limit, part {len(pieces)}", flush=True)
+    return "".join(pieces), totals[0], totals[1], totals[2]
+
+
+def _retry_empty(fetch):
     """Call until the reply has text. An empty body is tried again."""
     wait = constants.MODEL_RETRY_WAIT_SEC
     attempts = constants.MODEL_RETRY_ATTEMPTS
     last = "the model returned an empty reply"
     for attempt in range(1, attempts + 1):
         try:
-            text, incoming, outgoing, cached = fetch()
+            result = fetch()
         except ModelError as exc:
             last = str(exc)
             if last not in _EMPTY_REPLIES or attempt >= attempts:
                 raise
         else:
-            if str(text).strip():
-                return text, incoming, outgoing, cached
+            if str(result[0]).strip():
+                return result
             last = "the model returned an empty reply"
             if attempt >= attempts:
                 break
@@ -300,22 +386,25 @@ def _retry_empty(fetch) -> tuple[str, int, int, int]:
     raise ModelError(last)
 
 
-def _gemini_text(body: dict) -> str:
+def _gemini_text(body: dict) -> tuple[str, bool]:
+    """The reply text, and whether the model's size limit cut it."""
     candidates = body.get("candidates") or []
     if not candidates:
         error = body.get("error") or {}
         raise ModelError(str(error.get("message") or "the model returned no reply"))
     parts = (candidates[0].get("content") or {}).get("parts") or []
+    reason = candidates[0].get("finishReason") or ""
     text = "\n".join(
         part.get("text", "")
         for part in parts
         if part.get("text") and not part.get("thought")
     )
     if not text.strip():
-        reason = candidates[0].get("finishReason") or ""
         print(f"model empty reply finish={reason}", flush=True)
+        if reason == "MAX_TOKENS":
+            raise _Spent("the model reached its size limit before any text")
         raise ModelError("the model returned an empty reply")
-    return text
+    return text, reason == "MAX_TOKENS"
 
 
 def _post(url: str, payload: dict, headers: dict[str, str]) -> dict:
@@ -334,7 +423,7 @@ def _post(url: str, payload: dict, headers: dict[str, str]) -> dict:
         try:
             with urllib.request.urlopen(
                 request,
-                timeout=600,
+                timeout=constants.MODEL_CALL_TIMEOUT_SEC,
                 context=context,
             ) as response:
                 return json.loads(response.read().decode("utf-8"))
